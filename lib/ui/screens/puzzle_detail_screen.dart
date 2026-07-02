@@ -104,8 +104,10 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
                       _buildScoreRow(state),
                       const SizedBox(height: 12),
                       _buildBoardLayout(state),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 8),
                       if (!_engine.isGameOver) _buildPlayerTurnIndicator(state),
+                      if (!_engine.isGameOver && _engine.canUndo)
+                        _buildUndoButton(),
                       const SizedBox(height: 12),
                       _buildTrickHistory(),
                     ],
@@ -155,20 +157,59 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
   // ── Info banner ────────────────────────────────────────────────────────────
 
   Widget _buildInfoBanner() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: AppTheme.cardBackground,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white12),
-      ),
-      child: Text(
-        _puzzle.description,
-        style: const TextStyle(
-            color: AppTheme.textPrimary, fontSize: 14, fontWeight: FontWeight.bold),
-        textAlign: TextAlign.center,
-      ),
+    final forced = _puzzle.forcedLead;
+    return Column(
+      children: [
+        // Forced lead banner (gold) — only shown when a specific card is mandated
+        if (forced != null && !_engine.isGameOver && _engine.trickHistory.isEmpty
+            && _engine.state.currentTrick.plays.isEmpty) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0C040).withOpacity(0.15),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFF0C040).withOpacity(0.5)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.lock_outline,
+                    size: 14, color: Color(0xFFF0C040)),
+                const SizedBox(width: 6),
+                Text(
+                  'Must open with  ${forced.rankLabel}${forced.suitSymbol}',
+                  style: const TextStyle(
+                    color: Color(0xFFF0C040),
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+        ],
+        // Description
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppTheme.cardBackground,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Text(
+            _puzzle.description,
+            style: const TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.bold),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ],
     );
   }
 
@@ -270,12 +311,42 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
     );
   }
 
+  // ── Undo button ────────────────────────────────────────────────────────────
+
+  Widget _buildUndoButton() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: GestureDetector(
+        onTap: () => setState(() => _engine.undoLastCard()),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+          decoration: BoxDecoration(
+            color: Colors.white10,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white24),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.undo_rounded, size: 15, color: Colors.white60),
+              SizedBox(width: 5),
+              Text('Undo last card',
+                  style: TextStyle(color: Colors.white60, fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ── Game over ──────────────────────────────────────────────────────────────
 
   // ── Game Over Overlay (full-screen, matches screenshots) ──────────────────
 
   Widget _buildGameOverOverlay(GameState state) {
-    final nsWon = state.nsTricks >= _puzzle.targetTricks;
+    // EXACT match required: winning MORE than target = EW blundered = also wrong
+    // "if 2 tricks win but we got three wins it has to be wrong in both"
+    final nsWon = state.nsTricks == _puzzle.targetTricks;
 
     // Smart Play: analyse only after DDS is done.
     // If still analysing → show "Analysing..." state.
@@ -724,15 +795,15 @@ class _InteractiveCardTileState extends State<_InteractiveCardTile>
                 : null,
           ),
           child: Opacity(
-            opacity: dim ? 0.4 : 1.0,
+            opacity: dim ? 0.55 : 1.0,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   widget.card.rankLabel,
                   style: TextStyle(
-                    color: widget.isLegal ? suitColor : Colors.white38,
-                    fontSize: widget.compact ? 11 : 13,
+                    color: suitColor,
+                    fontSize: widget.compact ? 11 : 14,
                     fontWeight: FontWeight.bold,
                     height: 1.0,
                   ),
@@ -740,8 +811,8 @@ class _InteractiveCardTileState extends State<_InteractiveCardTile>
                 Text(
                   widget.card.suitSymbol,
                   style: TextStyle(
-                    color: widget.isLegal ? suitColor : Colors.white24,
-                    fontSize: widget.compact ? 9 : 11,
+                    color: suitColor,
+                    fontSize: widget.compact ? 10 : 12,
                     height: 1.0,
                   ),
                 ),

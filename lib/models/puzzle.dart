@@ -11,10 +11,30 @@ class Puzzle {
   final List<CardModel> southHand;
   final List<CardModel> westHand;
   final String leader;
-  final int targetTricks; // NS must win at least this many
+  final int targetTricks; // NS must win EXACTLY this many (double-dummy optimal)
   final int level;
   final int puzzleNumber;
   final String? hint;
+  final bool isTrumpGame;
+  /// If set, the very first card played MUST be this card (forced opening lead).
+  final CardModel? forcedLead;
+
+  // ── Built-in solution data (from JSON) ──────────────────────────────────────
+  //
+  // solutions[sol_idx][hand_idx(S=0,W=1,N=2,E=3)][trick_idx] = CardModel
+  //
+  // Populated from the JSON "Solutions" field for built-in puzzles.
+  // Empty for custom puzzles — those use DDS analysis instead.
+  final List<List<List<CardModel>>> solutions;
+
+  // Per-trick HowToPlay flexibility for NS players.
+  // howToPlayNFlex[trick_idx] = true if North can play ANY card that trick.
+  // howToPlaySFlex[trick_idx] = true if South can play ANY card that trick.
+  //
+  // Parsed from the JSON "HowToPlay" field (value == 'X' means flexible).
+  // HowToPlay player order: N=slot0, E=slot1, S=slot2, W=slot3.
+  final List<bool> howToPlayNFlex;
+  final List<bool> howToPlaySFlex;
 
   const Puzzle({
     required this.id,
@@ -29,7 +49,56 @@ class Puzzle {
     this.level = 0,
     this.puzzleNumber = 0,
     this.hint,
+    this.isTrumpGame = false,
+    this.forcedLead,
+    this.solutions = const [],
+    this.howToPlayNFlex = const [],
+    this.howToPlaySFlex = const [],
   });
+
+  // ── Built-in solution helpers ───────────────────────────────────────────────
+
+  /// True if this puzzle has pre-validated solution data from the JSON.
+  /// Custom puzzles created via the admin builder will have no solutions.
+  bool get hasBuiltInSolutions => solutions.isNotEmpty;
+
+  /// Returns true if NS player [player] ('N' or 'S') playing [card] in
+  /// trick number [trickIdx] (0-based) is considered optimal, using the
+  /// JSON Solutions + HowToPlay data.
+  ///
+  /// Logic:
+  ///   1. If HowToPlay marks this move as flexible (value == 'X'), always OK.
+  ///   2. Otherwise, card must appear in at least one solution variant.
+  bool isNSMoveOptimal(String player, int trickIdx, CardModel card) {
+    // HowToPlay slot: N=0, E=1, S=2, W=3
+    // Solutions hand: S=0, W=1, N=2, E=3
+    final isNorth = player == 'N';
+
+    // 1. HowToPlay flexibility check.
+    final flex = isNorth
+        ? (trickIdx < howToPlayNFlex.length && howToPlayNFlex[trickIdx])
+        : (trickIdx < howToPlaySFlex.length && howToPlaySFlex[trickIdx]);
+    
+    print('[SmartPlay] Checking $player for trick $trickIdx with card $card. Flex: $flex');
+
+    if (flex) return true;
+
+    // 2. Solutions match check (any solution variant).
+    final solHand = isNorth ? 2 : 0; // N=2, S=0 in solutions array
+    for (int i = 0; i < solutions.length; i++) {
+      final sol = solutions[i];
+      if (solHand >= sol.length) continue;
+      final handPlays = sol[solHand];
+      if (trickIdx >= handPlays.length) continue;
+      print('[SmartPlay] Solution $i hand $solHand trick $trickIdx has: ${handPlays[trickIdx]}');
+      if (handPlays[trickIdx] == card) return true;
+    }
+
+    print('[SmartPlay] Move $card was not found in solutions and not flexible. FAILED.');
+    return false;
+  }
+
+  // ── Serialisation ──────────────────────────────────────────────────────────
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -44,30 +113,11 @@ class Puzzle {
         'level': level,
         'puzzleNumber': puzzleNumber,
         'hint': hint,
+        'isTrumpGame': isTrumpGame,
+        'forcedLead': forcedLead != null
+            ? '${forcedLead!.rank}${forcedLead!.suit}'
+            : null,
       };
-
-  factory Puzzle.fromJson(Map<String, dynamic> json) => Puzzle(
-        id: json['id'] as String,
-        title: json['title'] as String,
-        description: json['description'] as String,
-        northHand: (json['northHand'] as List)
-            .map((c) => CardModel.fromJson(c as Map<String, dynamic>))
-            .toList(),
-        eastHand: (json['eastHand'] as List)
-            .map((c) => CardModel.fromJson(c as Map<String, dynamic>))
-            .toList(),
-        southHand: (json['southHand'] as List)
-            .map((c) => CardModel.fromJson(c as Map<String, dynamic>))
-            .toList(),
-        westHand: (json['westHand'] as List)
-            .map((c) => CardModel.fromJson(c as Map<String, dynamic>))
-            .toList(),
-        leader: json['leader'] as String,
-        targetTricks: json['targetTricks'] as int,
-        level: json['level'] as int? ?? 0,
-        puzzleNumber: json['puzzleNumber'] as int? ?? 0,
-        hint: json['hint'] as String?,
-      );
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -82,6 +132,15 @@ class Puzzle {
         'level': level,
         'puzzleNumber': puzzleNumber,
         'hint': hint,
+        'isTrumpGame': isTrumpGame ? 1 : 0,
+        'forcedLeadCard': forcedLead != null
+            ? '${forcedLead!.rank}${forcedLead!.suit}'
+            : null,
+        // Serialise solutions as JSON: list[sol][hand][trick] -> "SUIT_RANK"
+        'solutions': _encodeSolutions(solutions),
+        // Serialise HowToPlay flexibility as two JSON bool arrays.
+        'howToPlayNFlex': jsonEncode(howToPlayNFlex),
+        'howToPlaySFlex': jsonEncode(howToPlaySFlex),
       };
 
   factory Puzzle.fromMap(Map<String, dynamic> map) => Puzzle(
@@ -105,7 +164,210 @@ class Puzzle {
         level: map['level'] as int,
         puzzleNumber: map['puzzleNumber'] as int,
         hint: map['hint'] as String?,
+        isTrumpGame: (map['isTrumpGame'] as int? ?? 0) == 1,
+        forcedLead: _parseCard(map['forcedLeadCard'] as String?),
+        solutions: _decodeSolutions(map['solutions'] as String?),
+        howToPlayNFlex: _decodeBoolList(map['howToPlayNFlex'] as String?),
+        howToPlaySFlex: _decodeBoolList(map['howToPlaySFlex'] as String?),
       );
+
+  // ── Encoding helpers ───────────────────────────────────────────────────────
+
+  /// Encode solutions as a JSON string: [[[cardStr, ...], ...], ...]
+  static String _encodeSolutions(List<List<List<CardModel>>> sols) {
+    final encoded = sols
+        .map((sol) => sol
+            .map((hand) => hand
+                .map((card) => '${card.suit}_${_rankToStr(card.rank)}')
+                .toList())
+            .toList())
+        .toList();
+    return jsonEncode(encoded);
+  }
+
+  static List<List<List<CardModel>>> _decodeSolutions(String? s) {
+    if (s == null || s.isEmpty || s == 'null' || s == '[]') return const [];
+    try {
+      final raw = jsonDecode(s) as List;
+      return raw.map((sol) {
+        final solList = sol as List;
+        return solList.map((hand) {
+          final handList = hand as List;
+          return handList
+              .where((c) => c != null) // skip null entries
+              .map((c) => _parseRawCardOrNull(c.toString()))
+              .whereType<CardModel>() // skip unparseable/HTML-tainted cards
+              .toList();
+        }).toList();
+      }).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<bool> _decodeBoolList(String? s) {
+    if (s == null || s.isEmpty || s == 'null' || s == '[]') return const [];
+    try {
+      final raw = jsonDecode(s) as List;
+      return raw.map((v) => v as bool).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static String _rankToStr(int rank) {
+    switch (rank) {
+      case 14: return 'A';
+      case 13: return 'K';
+      case 12: return 'Q';
+      case 11: return 'J';
+      default: return rank.toString();
+    }
+  }
+
+  // ── Raw JSON import (from assets/levels.json) ──────────────────────────────
+
+  /// Parse a card encoded as "rankSuit", e.g. "14S" = Ace of Spades.
+  static CardModel? _parseCard(String? s) {
+    if (s == null || s.isEmpty || s == '_' || s == '"_"') return null;
+    if (s.contains('_')) return _parseRawCard(s); // Support H_3 format
+
+    final suit = s[s.length - 1];
+    final rank = int.tryParse(s.substring(0, s.length - 1));
+    if (rank == null) return null;
+    return CardModel(suit, rank);
+  }
+
+  /// Parse raw JSON card format e.g. "H_3", "S_A"
+  /// Parse raw JSON card format e.g. "H_3", "S_A"
+  /// Returns null for invalid/corrupt card strings.
+  static CardModel? _parseRawCardOrNull(String s) {
+    try {
+      // Strip HTML tags (e.g. "H_J<BR>" → "H_J")
+      final clean = s.replaceAll(RegExp(r'<[^>]*>'), '').trim();
+      if (!clean.contains('_')) return null;
+      final parts = clean.replaceAll('"', '').split('_');
+      if (parts.length < 2 || parts[0].isEmpty || parts[1].isEmpty) return null;
+      final suit = parts[0];
+      int rank;
+      switch (parts[1]) {
+        case 'A': rank = 14; break;
+        case 'K': rank = 13; break;
+        case 'Q': rank = 12; break;
+        case 'J': rank = 11; break;
+        default:
+          rank = int.tryParse(parts[1]) ?? -1;
+          if (rank < 2 || rank > 14) return null;
+      }
+      return CardModel(suit, rank);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static CardModel _parseRawCard(String s) {
+    // Strip HTML tags (e.g. "H_J<BR>" → "H_J")
+    final clean = s.replaceAll(RegExp(r'<[^>]*>'), '').trim();
+    final parts = clean.replaceAll('"', '').split('_');
+    final suit = parts[0];
+    int rank;
+    switch (parts[1]) {
+      case 'A': rank = 14; break;
+      case 'K': rank = 13; break;
+      case 'Q': rank = 12; break;
+      case 'J': rank = 11; break;
+      default: rank = int.parse(parts[1]);
+    }
+    return CardModel(suit, rank);
+  }
+
+  factory Puzzle.fromRawJson(Map<String, dynamic> json) {
+    final cards = json['Cards'] as List;
+    // Indices: 0 = South, 1 = West, 2 = North, 3 = East
+    final southHand = (cards[0] as List).map((c) => _parseRawCard(c.toString())).toList();
+    final westHand  = (cards[1] as List).map((c) => _parseRawCard(c.toString())).toList();
+    final northHand = (cards[2] as List).map((c) => _parseRawCard(c.toString())).toList();
+    final eastHand  = (cards[3] as List).map((c) => _parseRawCard(c.toString())).toList();
+
+    // ── Parse Solutions ──────────────────────────────────────────────────────
+    // JSON: Solutions[sol_idx][hand_idx(S=0,W=1,N=2,E=3)][trick_idx] = "H_2"
+    final rawSols = json['Solutions'] as List? ?? [];
+    final solutions = <List<List<CardModel>>>[];
+    for (final rawSol in rawSols) {
+      if (rawSol is! List || rawSol.length < 4) continue;
+      final sol = <List<CardModel>>[];
+      bool validSol = true;
+      for (int h = 0; h < 4; h++) {
+        final handCards = (rawSol[h] as List)
+            .where((c) => c != null)
+            .map((c) => _parseRawCardOrNull(c.toString()))
+            .whereType<CardModel>()
+            .toList();
+        sol.add(handCards);
+      }
+      // Only include solutions where all 4 hands have at least one card.
+      if (validSol && sol.every((h) => h.isNotEmpty)) solutions.add(sol);
+    }
+
+    // ── Parse HowToPlay flexibility ──────────────────────────────────────────
+    // JSON: HowToPlay (string) = [[{suite,value}, {suite,value}, {suite,value}, {suite,value}, trickNum, trickNum], ...]
+    // Player order in HowToPlay: N=slot0, E=slot1, S=slot2, W=slot3
+    final howToPlayNFlex = <bool>[];
+    final howToPlaySFlex = <bool>[];
+
+    final rawHwp = json['HowToPlay'];
+    if (rawHwp != null) {
+      try {
+        final hwpStr = rawHwp is String ? rawHwp : rawHwp.toString();
+        final hwpList = jsonDecode(hwpStr) as List;
+        for (final trick in hwpList) {
+          if (trick is! List) { howToPlayNFlex.add(true); howToPlaySFlex.add(true); continue; }
+          // Extract the 4 player dicts
+          final playerSlots = trick.whereType<Map>().toList();
+          // N = slot 0, S = slot 2
+          final nVal   = playerSlots.length > 0 ? (playerSlots[0]['value'] ?? 'X').toString() : 'X';
+          final sVal   = playerSlots.length > 2 ? (playerSlots[2]['value'] ?? 'X').toString() : 'X';
+          // Flexible if value is 'X' (any card works) or suite is 'X' (any suit).
+          // Strip HTML from suite values before checking (e.g. "D*<br>" -> "D*").
+          final nSuite = (playerSlots.length > 0
+              ? (playerSlots[0]['suite'] ?? 'X').toString()
+              : 'X').replaceAll(RegExp(r'<[^>]*>'), '').trim();
+          final sSuite = (playerSlots.length > 2
+              ? (playerSlots[2]['suite'] ?? 'X').toString()
+              : 'X').replaceAll(RegExp(r'<[^>]*>'), '').trim();
+          howToPlayNFlex.add(nVal == 'X' || nSuite == 'X');
+          howToPlaySFlex.add(sVal == 'X' || sSuite == 'X');
+        }
+      } catch (_) {
+        // If HowToPlay parsing fails, mark all tricks as flexible (safe default).
+        final numTricks = northHand.length;
+        for (int i = howToPlayNFlex.length; i < numTricks; i++) {
+          howToPlayNFlex.add(true);
+          howToPlaySFlex.add(true);
+        }
+      }
+    }
+
+    return Puzzle(
+      id: json['Id'].toString(),
+      title: 'Level ${json['Level']} - Puzzle ${json['GameNumber']}',
+      description: '${json['StartingSide']} leads. Target: ${json['TricksToWin']} trick${json['TricksToWin'] == 1 ? '' : 's'}.',
+      northHand: northHand,
+      eastHand: eastHand,
+      southHand: southHand,
+      westHand: westHand,
+      leader: json['StartingSide'].toString(),
+      targetTricks: json['TricksToWin'] as int,
+      level: json['Level'] as int,
+      puzzleNumber: json['GameNumber'] as int,
+      hint: json['Hint']?.toString(),
+      isTrumpGame: json['IsTrumpGame'] as bool? ?? false,
+      forcedLead: _parseCard(json['StartingCard']?.toString()),
+      solutions: solutions,
+      howToPlayNFlex: howToPlayNFlex,
+      howToPlaySFlex: howToPlaySFlex,
+    );
+  }
 
   int get totalCards => northHand.length; // cards per hand
 

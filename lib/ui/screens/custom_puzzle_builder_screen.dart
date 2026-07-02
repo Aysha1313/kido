@@ -38,6 +38,10 @@ class _CustomPuzzleBuilderScreenState
   String _leader = 'N';
   int _targetTricks = 1;
   String? _error;
+  /// When not null, this specific card is the mandatory first card played.
+  CardModel? _forcedLead;
+  /// Whether admin chose "Specific Card" mode for the opening lead.
+  bool _useSpecificLead = false;
 
   List<CardModel> get _allAssigned =>
       _hands.values.expand((h) => h).toList();
@@ -160,34 +164,59 @@ class _CustomPuzzleBuilderScreenState
             ],
           ),
           const SizedBox(height: 16),
-          Row(
+          // ── Leader / First Player ────────────────────────────────────────
+          const Text('Opening Lead:',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: [
-              const Text('Leader:',
-                  style: TextStyle(color: AppTheme.textSecondary)),
-              const SizedBox(width: 12),
-              ...['N', 'E', 'S', 'W'].map((p) => Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(AppTheme.playerName(p)),
-                      selected: _leader == p,
-                      selectedColor: AppTheme.playerColor(p),
-                      labelStyle: TextStyle(
-                        color: _leader == p
-                            ? Colors.white
-                            : AppTheme.textSecondary,
-                        fontSize: 12,
-                      ),
-                      onSelected: (_) => setState(() => _leader = p),
+              // Direction chips: N E S W
+              ...['N', 'E', 'S', 'W'].map((p) => ChoiceChip(
+                    label: Text(AppTheme.playerName(p)),
+                    selected: !_useSpecificLead && _leader == p,
+                    selectedColor: AppTheme.playerColor(p),
+                    labelStyle: TextStyle(
+                      color: (!_useSpecificLead && _leader == p)
+                          ? Colors.white
+                          : AppTheme.textSecondary,
+                      fontSize: 12,
                     ),
+                    onSelected: (_) => setState(() {
+                      _leader = p;
+                      _useSpecificLead = false;
+                      _forcedLead = null;
+                    }),
                   )),
+              // "Specific Card" chip
+              ChoiceChip(
+                label: Text(_useSpecificLead && _forcedLead != null
+                    ? '🃏 ${_forcedLead!.rankLabel}${_forcedLead!.suitSymbol}'
+                    : '🃏 Specific Card'),
+                selected: _useSpecificLead,
+                selectedColor: const Color(0xFFF0C040).withOpacity(0.3),
+                labelStyle: TextStyle(
+                  color: _useSpecificLead
+                      ? const Color(0xFFF0C040)
+                      : AppTheme.textSecondary,
+                  fontSize: 12,
+                ),
+                onSelected: (_) => setState(() {
+                  _useSpecificLead = true;
+                }),
+              ),
             ],
           ),
+          // Card picker for specific lead (shown only in specific-card mode)
+          if (_useSpecificLead) ..._buildForcedLeadPicker(),
           const SizedBox(height: 10),
+          // ── NS Target ────────────────────────────────────────────────────
           Row(
             children: [
-              const Text('NS Target:',
+              const Text('NS Target (exact):',
                   style: TextStyle(color: AppTheme.textSecondary)),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               Slider(
                 value: _targetTricks.toDouble(),
                 min: 1,
@@ -210,6 +239,83 @@ class _CustomPuzzleBuilderScreenState
     );
   }
 
+  /// Inline suit-by-suit card picker for choosing the forced opening lead.
+  List<Widget> _buildForcedLeadPicker() {
+    const suits = ['S', 'H', 'D', 'C'];
+    const symbols = {'S': '♠', 'H': '♥', 'D': '♦', 'C': '♣'};
+    return [
+      const SizedBox(height: 10),
+      const Text('Pick the forced opening card:',
+          style: TextStyle(color: Colors.white54, fontSize: 11)),
+      const SizedBox(height: 6),
+      ...suits.map((suit) {
+        final suitColor = AppTheme.suitColor(suit);
+        // All 13 ranks for this suit
+        final suitCards = allCards.where((c) => c.suit == suit).toList()
+          ..sort((a, b) => b.rank.compareTo(a.rank)); // A K Q J T 9 ... 2
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 24,
+                child: Text(symbols[suit]!,
+                    style: TextStyle(
+                        color: suitColor,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold)),
+              ),
+              Expanded(
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: suitCards.map((c) {
+                    final isSelected = _forcedLead == c;
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _forcedLead = c;
+                        // Auto-set leader to whoever holds this card (if assigned)
+                        for (final entry in _hands.entries) {
+                          if (entry.value.contains(c)) {
+                            _leader = entry.key;
+                            break;
+                          }
+                        }
+                      }),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? suitColor.withOpacity(0.25)
+                              : Colors.white,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                              color: isSelected
+                                  ? suitColor
+                                  : suitColor.withOpacity(0.3),
+                              width: isSelected ? 2 : 1),
+                        ),
+                        child: Text(
+                          c.rankLabel,
+                          style: TextStyle(
+                              color: suitColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    ];
+  }
+
+
   Widget _buildHandAssignment() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -217,7 +323,10 @@ class _CustomPuzzleBuilderScreenState
         const Text('Assign cards to players',
             style: TextStyle(
                 color: AppTheme.textPrimary, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
+        const Text('Tap a player to select, then pick cards below. Tap an assigned card to remove it.',
+            style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+        const SizedBox(height: 10),
         Row(
           children: ['N', 'E', 'S', 'W'].map((p) {
             final color = AppTheme.playerColor(p);
@@ -225,20 +334,22 @@ class _CustomPuzzleBuilderScreenState
             return Expanded(
               child: GestureDetector(
                 onTap: () => setState(() => _selectedPlayer = p),
-                child: Container(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
                   margin: const EdgeInsets.only(right: 6),
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: selected
-                        ? color.withOpacity(0.25)
+                        ? color.withOpacity(0.2)
                         : AppTheme.surface,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
                       color: selected ? color : Colors.white12,
-                      width: selected ? 1.5 : 1,
+                      width: selected ? 2 : 1,
                     ),
                   ),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(AppTheme.playerName(p),
                           style: TextStyle(
@@ -246,24 +357,54 @@ class _CustomPuzzleBuilderScreenState
                               fontWeight: FontWeight.bold,
                               fontSize: 12)),
                       const SizedBox(height: 4),
-                      Text(
-                        '${_hands[p]!.length} cards',
-                        style: const TextStyle(
-                            color: AppTheme.textSecondary, fontSize: 10),
-                      ),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 2,
-                        children: _hands[p]!
-                            .map((c) => Text(
-                                  c.shortLabel,
-                                  style: TextStyle(
-                                      color: AppTheme.suitColor(c.suit),
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.bold),
-                                ))
-                            .toList(),
-                      ),
+                      if (_hands[p]!.isEmpty)
+                        const Text('no cards',
+                            style: TextStyle(
+                                color: Colors.white24, fontSize: 9))
+                      else
+                        Wrap(
+                          spacing: 3,
+                          runSpacing: 3,
+                          children: _hands[p]!.map((c) {
+                            final sc = AppTheme.suitColor(c.suit);
+                            return GestureDetector(
+                              onTap: selected
+                                  ? () => _removeCard(p, c)
+                                  : null,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 4, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? sc.withOpacity(0.15)
+                                      : Colors.white10,
+                                  borderRadius:
+                                      BorderRadius.circular(3),
+                                  border: Border.all(
+                                      color: selected
+                                          ? sc.withOpacity(0.5)
+                                          : Colors.white12),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(c.shortLabel,
+                                        style: TextStyle(
+                                            color: sc,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold)),
+                                    if (selected) ...[
+                                      const SizedBox(width: 2),
+                                      Icon(Icons.close,
+                                          size: 8,
+                                          color: sc.withOpacity(0.7)),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
                     ],
                   ),
                 ),
@@ -360,6 +501,12 @@ class _CustomPuzzleBuilderScreenState
     if (_selectedPlayer == null) return;
     setState(() {
       _hands[_selectedPlayer!]!.add(card);
+    });
+  }
+
+  void _removeCard(String player, CardModel card) {
+    setState(() {
+      _hands[player]!.remove(card);
     });
   }
 

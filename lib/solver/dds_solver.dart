@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import '../models/game_state.dart';
 import '../models/move.dart';
 import 'dds_bridge.dart';
@@ -63,9 +64,10 @@ class DdsSolver {
     try {
       DdsBridge.instance.init();
       _ddsAvailable = true;
+      debugPrint('[DdsSolver] ✅ DDS loaded — using Bo Haglund DDS engine');
     } catch (e) {
       _ddsAvailable = false;
-      // Will use Dart fallback
+      debugPrint('[DdsSolver] ⚠️  DDS FAILED ($e) — falling back to Dart AlphaBeta');
     }
   }
 
@@ -79,8 +81,11 @@ class DdsSolver {
 
     if (_ddsAvailable) {
       try {
+        debugPrint('[DdsSolver] → DDS solve called');
         final r = DdsBridge.instance.solve(state);
         sw.stop();
+        debugPrint('[DdsSolver] ✅ DDS result: ${r.nsTricks} NS tricks, '
+            '${r.candidates.length} candidates, ${sw.elapsedMilliseconds}ms');
         return SolveResult(
           nsTricks: r.nsTricks,
           bestMove: r.bestMove,
@@ -90,14 +95,17 @@ class DdsSolver {
           fromDds: true,
         );
       } catch (e) {
-        // DDS call failed (e.g. invalid state) — fall through to Dart solver
+        debugPrint('[DdsSolver] ❌ DDS call failed ($e) — falling back to AlphaBeta');
       }
     }
 
     // ── Dart fallback ────────────────────────────────────────────────────────
+    debugPrint('[DdsSolver] → AlphaBeta fallback solve called');
     final fallback = AlphaBetaSolver();
     final fr = fallback.solve(state);
     sw.stop();
+    debugPrint('[DdsSolver] ✅ AlphaBeta result: ${fr.nsTricks} NS tricks, '
+        '${fallback.nodesSearched} nodes, ${sw.elapsedMilliseconds}ms');
     return SolveResult(
       nsTricks: fr.nsTricks,
       bestMove: fr.bestMove,
@@ -112,12 +120,18 @@ class DdsSolver {
   int solveCount(GameState state) {
     if (_ddsAvailable) {
       try {
-        return DdsBridge.instance.solveCount(state);
-      } catch (_) {
-        // fall through
+        debugPrint('[DdsSolver] → DDS solveCount called');
+        final count = DdsBridge.instance.solveCount(state);
+        debugPrint('[DdsSolver] ✅ DDS solveCount = $count');
+        return count;
+      } catch (e) {
+        debugPrint('[DdsSolver] ❌ DDS solveCount failed ($e) — AlphaBeta fallback');
       }
     }
-    return AlphaBetaSolver().solve(state).nsTricks;
+    debugPrint('[DdsSolver] → AlphaBeta solveCount fallback');
+    final count = AlphaBetaSolver().solve(state).nsTricks;
+    debugPrint('[DdsSolver] ✅ AlphaBeta solveCount = $count');
+    return count;
   }
 
   void dispose() {

@@ -73,10 +73,26 @@ class CompletedTrick {
     required int optimalNSAfter,
     required List<bool> moveWasOptimal,
   }) {
-    // Smart play: every card played in this trick must have been optimal.
-    // We use only the per-move DDS check because the before/after trick
-    // count comparison has a known conversion inconsistency with EW positions.
-    final smart = moveWasOptimal.isNotEmpty && moveWasOptimal.every((v) => v);
+    // Smart Play = every N or S card played was optimal.
+    // We deliberately EXCLUDE E/W moves:
+    //   • The puzzle asks "did NS play correctly?"
+    //   • If EW blunders (e.g., West leads the wrong card), that should NOT
+    //     penalise NS — NS can't control what opponents do.
+    //   • EW optimality is still captured in moveWasOptimal for display,
+    //     but does not affect the trick's smart-play flag.
+    final nsMoveIndices = <int>[];
+    for (int i = 0; i < moves.length && i < moveWasOptimal.length; i++) {
+      if (moves[i].player == 'N' || moves[i].player == 'S') {
+        nsMoveIndices.add(i);
+      }
+    }
+
+    final bool smart;
+    if (nsMoveIndices.isEmpty) {
+      smart = true; // no NS moves to judge (shouldn't happen in practice)
+    } else {
+      smart = nsMoveIndices.every((i) => moveWasOptimal[i]);
+    }
 
     return CompletedTrick(
       moves: moves,

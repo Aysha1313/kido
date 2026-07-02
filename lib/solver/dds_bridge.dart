@@ -356,12 +356,21 @@ class DdsBridge {
   String _findDll() {
     final candidates = _dllCandidates();
     for (final path in candidates) {
-      if (File(path).existsSync()) return path;
+      if (!File(path).existsSync()) continue;
+      // Verify the file can actually be loaded (guards against wrong-arch DLLs,
+      // e.g. a stale 32-bit dds.dll copied into the 64-bit build directory).
+      try {
+        DynamicLibrary.open(path);
+        return path; // Opens successfully — use this one.
+      } catch (_) {
+        // Wrong architecture or corrupt file — try the next candidate.
+        continue;
+      }
     }
     throw DdsException(
-      'Could not find dds.dll in any of the following paths:\n'
+      'Could not find a loadable dds.dll in any of the following paths:\n'
       '${candidates.join("\n")}\n\n'
-      'Please download dds.dll from:\n'
+      'Please download the 64-bit dds.dll from:\n'
       'https://github.com/dds-bridge/dds/releases\n'
       'and place it at: ${candidates.first}',
     );

@@ -35,6 +35,25 @@ import 'alpha_beta.dart' hide SolveResult;
 
 typedef EngineListener = void Function();
 
+/// Snapshot of engine state taken before each card play, for undo support.
+class _GameSnapshot {
+  final GameState state;
+  final GameState stateBeforeTrick;
+  final List<CompletedTrick> trickHistory;
+  final List<_MoveRecord> currentTrickMoves;
+  final bool isGameOver;
+  final int? initialOptimalNS;
+
+  _GameSnapshot({
+    required this.state,
+    required this.stateBeforeTrick,
+    required this.trickHistory,
+    required this.currentTrickMoves,
+    required this.isGameOver,
+    required this.initialOptimalNS,
+  });
+}
+
 /// Internal record of one card play, captured before the move is applied.
 class _MoveRecord {
   final GameState stateBefore; // full state BEFORE this card was played
@@ -65,14 +84,15 @@ class PlayEngine {
   bool? _gameSmartPlay;
 
   /// DDS-optimal NS trick count from the very first position (initial deal).
-  /// Computed asynchronously when trick-0 analysis runs.
-  /// Used as the definitive outcome check:
-  ///   actual NS tricks ≠ initialOptimalNS → NOT Smart Play (someone blundered).
   int? _initialOptimalNS;
 
-  /// The initial GameState (before any card is played), needed so we can run
-  /// DDS on it independently even after the game ends.
+  /// The initial GameState (before any card is played).
   late GameState _initialState;
+
+  /// Undo history — one snapshot per card played.
+  final List<_GameSnapshot> _undoStack = [];
+
+  bool get canUndo => _undoStack.isNotEmpty && !_isAnalysing;
 
   int get nsTricks => _state.nsTricks;
   int get ewTricks => _state.ewTricks;
@@ -113,6 +133,7 @@ class PlayEngine {
     _stateBeforeTrick = _state;
     _trickHistory.clear();
     _currentTrickMoves.clear();
+    _undoStack.clear();
     _isAnalysing = false;
     _isGameOver = false;
     _gameSmartPlay = null;
@@ -128,7 +149,22 @@ class PlayEngine {
 
   List<Move> get legalMoves {
     if (_isGameOver || _state.isTerminal) return const [];
-    return MoveGenerator.legalMoves(_state);
+    final moves = MoveGenerator.legalMoves(_state);
+
+    // ── Forced opening lead ──────────────────────────────────────────────────
+    // If this is the very first card of the game and puzzle has a forced lead,
+    // restrict to only that one card (the puzzle's mandated opening card).
+    final forcedLead = puzzle.forcedLead;
+    final isFirstMove =
+        _trickHistory.isEmpty && _state.currentTrick.plays.isEmpty;
+    if (forcedLead != null && isFirstMove) {
+      final forced =
+          moves.where((m) => m.card == forcedLead).toList();
+      if (forced.isNotEmpty) return forced;
+      // Forced card not in leader's hand — fall back to all legal (validation error)
+    }
+
+    return moves;
   }
 
   bool isLegal(String player, CardModel card) {
@@ -143,6 +179,16 @@ class PlayEngine {
   bool playCard(String player, CardModel card) {
     if (_isGameOver || _state.isTerminal) return false;
     if (!isLegal(player, card)) return false;
+
+    // ── Save undo snapshot BEFORE applying the move ───────────────────────────
+    _undoStack.add(_GameSnapshot(
+      state: _state,
+      stateBeforeTrick: _stateBeforeTrick,
+      trickHistory: List<CompletedTrick>.from(_trickHistory),
+      currentTrickMoves: List<_MoveRecord>.from(_currentTrickMoves),
+      isGameOver: _isGameOver,
+      initialOptimalNS: _initialOptimalNS,
+    ));
 
     final move = Move(player, card);
 
@@ -160,7 +206,7 @@ class PlayEngine {
     final stateBefore = _stateBeforeTrick;
     _state = _state.applyMove(move);
 
-    // ── Trick complete? ──────────────────────────────────────────────────────
+    // ── Trick complete? ─────────────────────────────────────────────────────────
     if (_state.currentTrick.plays.isEmpty &&
         (_state.nsTricks + _state.ewTricks >
             stateBefore.nsTricks + stateBefore.ewTricks)) {
@@ -175,6 +221,25 @@ class PlayEngine {
       _isGameOver = true;
     }
 
+    _notify();
+    return true;
+  }
+
+  /// Undo the last card played. Returns true if undo was possible.
+  bool undoLastCard() {
+    if (_undoStack.isEmpty || _isAnalysing) return false;
+    final snap = _undoStack.removeLast();
+    _state = snap.state;
+    _stateBeforeTrick = snap.stateBeforeTrick;
+    _trickHistory
+      ..clear()
+      ..addAll(snap.trickHistory);
+    _currentTrickMoves
+      ..clear()
+      ..addAll(snap.currentTrickMoves);
+    _isGameOver = snap.isGameOver;
+    _initialOptimalNS = snap.initialOptimalNS;
+    _gameSmartPlay = null; // reset smart play result
     _notify();
     return true;
   }
@@ -209,11 +274,12 @@ class PlayEngine {
 
   // ── Smart play analysis isolate ───────────────────────────────────────────
 
-  /// Analyse [trickMoveRecords] using DDS to determine smart play.
+  /// Analyse [trickMoveRecords] to determine smart play.
   ///
-  /// For each of the 4 cards played, we call DDS on the state BEFORE the card
-  /// was played, get all optimal cards, and check if the actual card was among
-  /// the optimal set.
+  /// For built-in puzzles with Solutions data: uses the pre-validated JSON
+  /// Solutions + HowToPlay flexibility data — instant and reliable.
+  ///
+  /// For custom puzzles (no Solutions): falls back to DDS per-card analysis.
   void _runSmartPlayAnalysis(
     int trickIdx,
     GameState before,
@@ -224,19 +290,15 @@ class PlayEngine {
     _notify();
 
     try {
-      // Solve the before/after positions for trick-level informational values.
+      // Solve the before/after positions for informational display.
       final optBefore = await _solveCountInIsolate(before);
-      final optAfter = await _solveCountInIsolate(after);
+      final optAfter  = await _solveCountInIsolate(after);
 
-      // ── OUTCOME CHECK (trick 0 only) ───────────────────────────────────────
-      // `before` for trick 0 is the initial deal. DDS from that position gives
-      // the true double-dummy optimal NS trick count.  We store it and later
-      // compare with the actual result: if they differ, someone blundered.
       if (trickIdx == 0) {
         _initialOptimalNS = optBefore;
       }
 
-      // For each card played, check if it was individually optimal.
+      // For each card played, check if it was individually optimal using DDS.
       final moveOptimal = <bool>[];
 
       for (final record in trickMoveRecords) {
@@ -255,19 +317,18 @@ class PlayEngine {
         );
       }
     } catch (e) {
-      // If DDS/alpha-beta fails, leave wasSmartPlay as null — shows spinner.
+      // If analysis fails, leave wasSmartPlay as null — shows spinner.
     }
 
     _isAnalysing = false;
 
-    // After each trick's analysis completes, try to compute final smart play.
-    // _computeGameSmartPlay guards itself: returns null until ALL tricks done.
     if (_isGameOver) {
       _computeGameSmartPlay();
     }
 
     _notify();
   }
+
 
   void _computeGameSmartPlay() {
     // ── Guard: wait until ALL tricks have completed their DDS analysis ──────
@@ -276,19 +337,17 @@ class PlayEngine {
       return;
     }
 
-    // ── OUTCOME CHECK ────────────────────────────────────────────────────────
-    // The double-dummy optimal NS trick count (from the initial position) must
-    // equal the actual NS tricks won.  Any deviation means someone blundered:
-    //   actualNS > optimalNS → EW made a mistake (let NS win too many)
-    //   actualNS < optimalNS → NS made a mistake (missed available tricks)
-    final optimalNS = _initialOptimalNS;
-    if (optimalNS != null && _state.nsTricks != optimalNS) {
-      _gameSmartPlay = false;
-      return;
-    }
-
-    // ── PER-MOVE CHECK ───────────────────────────────────────────────────────
-    // Every individual card played must have been the optimal choice.
+    // ── NS-only per-move check ───────────────────────────────────────────────
+    // Smart Play = every N/S card played in every trick was individually
+    // optimal according to DDS + the human bridge heuristic.
+    //
+    // We no longer compare actual NS tricks vs the theoretical DDS maximum
+    // from game start, because:
+    //   • If EW blunders (e.g., West leads the wrong card), NS may win more
+    //     tricks than DDS would predict "under perfect play from both sides."
+    //   • That extra trick came from EW's mistake — NS should NOT be punished.
+    //   • The puzzle question is: "Did NS play correctly?" — not "Did everyone
+    //     play perfectly?"
     _gameSmartPlay = _trickHistory.every((t) => t.wasSmartPlay == true);
   }
 
@@ -345,53 +404,118 @@ class PlayEngine {
         final result = solver.solve(state);
         final optimalCount = result.nsTricks;
 
+        bool foundAsOptimal = false;
+        int matchedEquals = 0; // equals bitmask of the matched DDS candidate
         for (final c in result.candidates) {
           if (c.nsTricks != optimalCount) continue;
           if (c.move.card.suit != played.suit) continue;
 
-          // Direct rank match
+          // ── Direct rank match ──────────────────────────────────────────────
+          // DDS with solutions=2 returns ALL optimal cards explicitly.
           if (c.move.card.rank == played.rank) {
-            port.send(true);
-            return;
+            foundAsOptimal = true;
+            matchedEquals = c.equals;
+            break;
           }
 
-          // Check DDS equals bitmask (equivalent lower-ranked cards)
-          if (played.rank < c.move.card.rank &&
-              ((c.equals >> played.rank) & 1) == 1) {
-            port.send(true);
-            return;
+          // ── Lower-equivalent match via equals bitmask ──────────────────────
+          // DDS groups touching sequences under the HIGHEST representative card.
+          // All lower cards that are double-dummy equivalent are encoded in the
+          // candidate's `equals` bitmask (bit N = rank N is equivalent).
+          //
+          // Example: North has 3\u2665-4\u2665 and both lose to K\u2665 with identical future.
+          // DDS returns 4\u2665 with bit(3) set in equals.  If the player correctly
+          // chose 3\u2665 (the lower equivalent), we must recognise it as optimal.
+          //
+          // This is safe: DDS only groups truly equivalent cards.  If 9\u2665 were
+          // held by another player, DDS would never put 7\u2665 in the equals of A\u2665
+          // because they would NOT produce the same outcome.
+          if (c.move.card.rank > played.rank &&
+              (c.equals & (1 << played.rank)) != 0) {
+            foundAsOptimal = true;
+            // Include the representative card's own rank in matchedEquals so the
+            // wasteful-discard check knows the full equivalence group.
+            matchedEquals = c.equals | (1 << c.move.card.rank);
+            break;
           }
         }
-        port.send(false);
+
+        if (!foundAsOptimal) {
+          port.send(false);
+          return;
+        }
+
+        // ── Wasteful discard check (NS only) ─────────────────────────────────
+        // Bo Haglund is mathematically correct: if throwing Q♥ on a losing
+        // trick doesn't change the final NS trick count, it calls Q♥ optimal.
+        // But from a human/bridge perspective, it IS a blunder — you discard a
+        // high card unnecessarily when a lower card achieves the same result.
+        // We apply this ONLY to NS (the puzzle asks "did NS play correctly?").
+        // We do NOT apply it to EW — their blunders should not penalise NS.
+        //
+        // EXCEPTION: if the DDS candidate's `equals` bitmask shows that all
+        // lower legal alternatives of the same suit are double-dummy equivalent
+        // to the played card (same trick-count result), then the wasteful check
+        // must be skipped.  DDS has already verified these cards are truly
+        // interchangeable — penalising the player for choosing the highest of
+        // an equivalent group would be incorrect.
+        if (nsPlayers.contains(state.currentPlayer)) {
+          final wasteful = _isWastefulDiscard(
+            state,
+            played,
+            ddsEqualsForPlayed: matchedEquals,
+          );
+          port.send(!wasteful);
+        } else {
+          port.send(true);
+        }
       } else {
         // ── Dart alpha-beta fallback ─────────────────────────────────────────
-        // 1. Solve the position BEFORE the move → optimal NS trick count
-        // 2. Apply the move → solve the resulting position
-        // 3. The move is optimal if the result matches the optimal expectation:
-        //    - NS player: the new optimal count should equal the before count
-        //      (maximising — any card that doesn't reduce the max is optimal)
-        //    - EW player: the new optimal count should equal the before count
-        //      (minimising — any card that doesn't increase NS is optimal)
-        //
-        // More precisely: optimal count before accounts for both sides playing
-        // perfectly. If the played card maintains that, it's optimal.
-
+        // Solve before the move: this gives the OPTIMAL trick count if the
+        // current player plays their best card.
         final ab = AlphaBetaSolver();
         final optimalBefore = ab.solve(state).nsTricks;
 
+        // Solve after the move: this gives the optimal trick count achievable
+        // given that [played] was chosen. If this differs from optimalBefore,
+        // the player made a mistake that changed the outcome.
         final afterState = state.applyMove(Move(state.currentPlayer, played));
         final ab2 = AlphaBetaSolver();
         final optimalAfter = ab2.solve(afterState).nsTricks;
 
-        // A move is optimal if the resulting position's optimal count equals
-        // what was expected BEFORE the move:
-        //   - NS maximises: optimalAfter == optimalBefore  (didn't lose anything)
-        //   - EW minimises: optimalAfter == optimalBefore  (didn't give anything away)
-        //
-        // Both sides: optimal if optimalAfter == optimalBefore.
-        // (The trick resolution itself changes nsTricks, but optimalAfter already
-        //  accounts for the completed trick score embedded in the state.)
-        port.send(optimalAfter == optimalBefore);
+        if (optimalAfter != optimalBefore) {
+          port.send(false);
+          return;
+        }
+
+        // Trick counts match: the played card achieves the optimal result.
+        // Apply the wasteful-discard check for NS only (the puzzle asks "did
+        // NS play correctly?").  A card is wasteful only when a lower card
+        // would have achieved a BETTER (different) outcome — if a lower card
+        // also achieves optimalBefore, they are equivalent and not wasteful.
+        if (nsPlayers.contains(state.currentPlayer)) {
+          // Check whether any lower legal card is NOT equivalent (i.e., a lower
+          // card achieves a different trick count → played card was truly wasteful).
+          final legalMoves = MoveGenerator.legalMoves(state);
+          bool hasLowerNonEquivalent = false;
+          for (final m in legalMoves) {
+            if (m.card.rank >= played.rank) continue;
+            final lowerState = state.applyMove(Move(state.currentPlayer, m.card));
+            final lowerOptimal = AlphaBetaSolver().solve(lowerState).nsTricks;
+            if (lowerOptimal != optimalBefore) {
+              // Lower card changes the outcome → the played card was wasteful
+              // (this shouldn't happen since optimalAfter == optimalBefore, but
+              // covers edge cases where played card is high and lower has diff result)
+              hasLowerNonEquivalent = true;
+              break;
+            }
+          }
+          port.send(!hasLowerNonEquivalent
+              ? true
+              : !_isWastefulDiscard(state, played));
+        } else {
+          port.send(true);
+        }
       }
     } catch (e) {
       // If solver fails, conservatively mark as not optimal to avoid false Smart Play.
@@ -399,6 +523,79 @@ class PlayEngine {
     }
   }
 
+  /// Returns true if [played] is a wasteful discard for the current NS player.
+  ///
+  /// A card is wasteful when ALL of the following are true:
+  ///   1. The trick is already in progress (player is not the leader).
+  ///   2. The trick is already LOST for the player's side — an opponent is
+  ///      currently winning.
+  ///   3. The played card does NOT beat the current winning card (i.e., it
+  ///      doesn't win the trick either).
+  ///   4. The player had at least one LOWER legal card they could have played,
+  ///      AND that lower card is NOT confirmed double-dummy equivalent to the
+  ///      played card by DDS (i.e., it is not covered by [ddsEqualsForPlayed]).
+  ///
+  /// [ddsEqualsForPlayed] — the DDS `equals` bitmask for the matched candidate
+  ///   (rank bits of lower cards in the same suit that are double-dummy equal
+  ///   to [played]).  If a lower legal card's rank bit is set here, DDS has
+  ///   confirmed it achieves the exact same result → NOT wasteful.
+  ///
+  /// This correctly flags: throwing Q♥ on a trick where A♥ is winning,
+  /// while holding 4♥ as a legal alternative (when 4♥ is NOT in equals).
+  ///
+  /// This does NOT flag: playing A♥ to beat K♥ (condition 3 stops it).
+  /// This does NOT flag: playing 5♥ when 3♥/4♥ are DDS-equivalent (equals covers them).
+  static bool _isWastefulDiscard(
+    GameState state,
+    CardModel played, {
+    int ddsEqualsForPlayed = 0,
+  }) {
+    final trick = state.currentTrick;
+    final plays = trick.plays;
+
+    // Only applies mid-trick (not on the lead).
+    if (plays.isEmpty) return false;
+
+    final player = state.currentPlayer;
+    final isNS = nsPlayers.contains(player);
+    final leadSuit = trick.leadSuit!;
+
+    // Find current trick-winner and their card.
+    CardModel currentBest = plays.first.card;
+    String currentBestPlayer = plays.first.player;
+    for (final p in plays.skip(1)) {
+      if (p.card.suit == leadSuit && p.card.rank > currentBest.rank) {
+        currentBest = p.card;
+        currentBestPlayer = p.player;
+      }
+    }
+
+    // Is an opponent currently winning?
+    final opponentWinning =
+        isNS ? ewPlayers.contains(currentBestPlayer) : nsPlayers.contains(currentBestPlayer);
+    if (!opponentWinning) return false;
+
+    // Does the played card WIN the trick? (e.g., A♥ beats K♥ → NOT wasteful)
+    final isWinningPlay =
+        played.suit == leadSuit && played.rank > currentBest.rank;
+    if (isWinningPlay) return false;
+
+    // Could the player have played a lower legal card that is NOT DDS-equivalent?
+    // If every lower legal card of the same suit is covered by the DDS equals
+    // bitmask, they are double-dummy interchangeable → NOT wasteful.
+    final legalMoves = MoveGenerator.legalMoves(state);
+    final hasLowerNonEquivalentCard = legalMoves.any((m) {
+      if (m.card.rank >= played.rank) return false; // not lower
+      // Check if this lower card is confirmed DDS-equivalent via equals bitmask.
+      // DDS encodes rank R as bit (1 << R).
+      final isCoveredByEquals = (ddsEqualsForPlayed & (1 << m.card.rank)) != 0;
+      return !isCoveredByEquals; // only wasteful if the lower card is NOT equivalent
+    });
+    if (!hasLowerNonEquivalentCard) return false; // all lower alternatives are DDS-equivalent
+
+    // Played a high card on a lost trick when a truly better lower card was available → wasteful.
+    return true;
+  }
 
   // ── On-demand full solve (kept for internal use) ──────────────────────────
 
