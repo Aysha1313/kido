@@ -14,7 +14,9 @@ class PuzzleImporter {
       final db = await DatabaseHelper.instance.database;
       final sample = await db.rawQuery(
           'SELECT solutions FROM custom_puzzles WHERE solutions IS NOT NULL AND solutions != \'[]\' LIMIT 1');
-      if (sample.isNotEmpty) return; // Already has solutions data.
+      final sampleTrump = await db.rawQuery(
+          'SELECT trumpSuit FROM custom_puzzles WHERE isTrumpGame = 1 AND trumpSuit != 4 LIMIT 1');
+      if (sample.isNotEmpty && sampleTrump.isNotEmpty) return; // Already has solutions and trump data.
       // Wipe and reimport to populate the solutions column.
       await db.execute('DELETE FROM custom_puzzles');
     }

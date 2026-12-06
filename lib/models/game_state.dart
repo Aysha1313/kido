@@ -18,6 +18,7 @@ class GameState {
   final Trick currentTrick;
   final int nsTricks;
   final int ewTricks;
+  final int trumpSuit; // 0=S, 1=H, 2=D, 3=C, 4=NT
 
   const GameState({
     required this.hands,
@@ -25,6 +26,7 @@ class GameState {
     required this.currentTrick,
     required this.nsTricks,
     required this.ewTricks,
+    this.trumpSuit = 4,
   });
 
   // ── Derived helpers ───────────────────────────────────────────────────────
@@ -76,7 +78,7 @@ class GameState {
 
     // 3. If trick is complete, resolve it
     if (newTrick.isComplete) {
-      final winner = newTrick.winner!;
+      final winner = newTrick.winner(trumpSuit)!;
       final isNS = nsPlayers.contains(winner.player);
       return GameState(
         hands: newHands,
@@ -84,6 +86,7 @@ class GameState {
         currentTrick: Trick.empty(),
         nsTricks: nsTricks + (isNS ? 1 : 0),
         ewTricks: ewTricks + (isNS ? 0 : 1),
+        trumpSuit: trumpSuit,
       );
     }
 
@@ -94,6 +97,7 @@ class GameState {
       currentTrick: newTrick,
       nsTricks: nsTricks,
       ewTricks: ewTricks,
+      trumpSuit: trumpSuit,
     );
   }
 
@@ -117,6 +121,8 @@ class GameState {
     }
     sb.write('L:');
     sb.write(leader);
+    sb.write('|TR:');
+    sb.write(trumpSuit);
     sb.write('|T:');
     for (final p in currentTrick.plays) {
       sb.write(p.toString());
@@ -132,6 +138,7 @@ class GameState {
     required List<CardModel> southHand,
     required List<CardModel> westHand,
     required String leader,
+    int trumpSuit = 4,
   }) {
     return GameState(
       hands: {
@@ -144,6 +151,7 @@ class GameState {
       currentTrick: Trick.empty(),
       nsTricks: 0,
       ewTricks: 0,
+      trumpSuit: trumpSuit,
     );
   }
 

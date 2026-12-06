@@ -22,7 +22,7 @@ class DatabaseHelper {
     return await databaseFactory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onCreate: _createDB,
         onUpgrade: _upgradeDB,
       ),
@@ -45,6 +45,7 @@ CREATE TABLE custom_puzzles (
   puzzleNumber INTEGER NOT NULL,
   hint TEXT,
   isTrumpGame INTEGER NOT NULL DEFAULT 0,
+  trumpSuit INTEGER NOT NULL DEFAULT 4,
   forcedLeadCard TEXT,
   solutions TEXT,
   howToPlayNFlex TEXT,
@@ -60,8 +61,8 @@ CREATE TABLE custom_puzzles (
     if (oldVersion < 3) {
       await db.execute('ALTER TABLE custom_puzzles ADD COLUMN isTrumpGame INTEGER NOT NULL DEFAULT 0');
     }
-    if (oldVersion < 4) {
-      // Drop and recreate to add solutions/howToPlay columns.
+    if (oldVersion < 5) {
+      // Drop and recreate to add solutions/howToPlay/trumpSuit columns.
       // PuzzleImporter will re-import from the JSON bundle on next launch.
       await db.execute('DROP TABLE IF EXISTS custom_puzzles');
       await _createDB(db, newVersion);

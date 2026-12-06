@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'card.dart';
+import '../database/predefined_trump_suits.dart';
 
 /// Represents a complete puzzle configuration
 class Puzzle {
@@ -16,6 +17,9 @@ class Puzzle {
   final int puzzleNumber;
   final String? hint;
   final bool isTrumpGame;
+  /// The specific trump suit (0=Spades, 1=Hearts, 2=Diamonds, 3=Clubs, 4=NoTrump).
+  /// Required by DDS solver to evaluate trick outcomes correctly. Defaults to 4 (NT).
+  final int trumpSuit;
   /// If set, the very first card played MUST be this card (forced opening lead).
   final CardModel? forcedLead;
 
@@ -50,6 +54,7 @@ class Puzzle {
     this.puzzleNumber = 0,
     this.hint,
     this.isTrumpGame = false,
+    this.trumpSuit = 4, // 4 = NT
     this.forcedLead,
     this.solutions = const [],
     this.howToPlayNFlex = const [],
@@ -133,8 +138,9 @@ class Puzzle {
         'puzzleNumber': puzzleNumber,
         'hint': hint,
         'isTrumpGame': isTrumpGame ? 1 : 0,
+        'trumpSuit': trumpSuit,
         'forcedLeadCard': forcedLead != null
-            ? '${forcedLead!.rank}${forcedLead!.suit}'
+            ? '${forcedLead!.suit}_${_rankToStr(forcedLead!.rank)}'
             : null,
         // Serialise solutions as JSON: list[sol][hand][trick] -> "SUIT_RANK"
         'solutions': _encodeSolutions(solutions),
@@ -165,6 +171,7 @@ class Puzzle {
         puzzleNumber: map['puzzleNumber'] as int,
         hint: map['hint'] as String?,
         isTrumpGame: (map['isTrumpGame'] as int? ?? 0) == 1,
+        trumpSuit: map['trumpSuit'] as int? ?? 4,
         forcedLead: _parseCard(map['forcedLeadCard'] as String?),
         solutions: _decodeSolutions(map['solutions'] as String?),
         howToPlayNFlex: _decodeBoolList(map['howToPlayNFlex'] as String?),
@@ -362,6 +369,9 @@ class Puzzle {
       puzzleNumber: json['GameNumber'] as int,
       hint: json['Hint']?.toString(),
       isTrumpGame: json['IsTrumpGame'] as bool? ?? false,
+      trumpSuit: (json['IsTrumpGame'] == true) 
+          ? predefinedTrumpSuits[json['Id'] as int] ?? 4 
+          : 4,
       forcedLead: _parseCard(json['StartingCard']?.toString()),
       solutions: solutions,
       howToPlayNFlex: howToPlayNFlex,

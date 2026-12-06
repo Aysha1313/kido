@@ -19,14 +19,34 @@ class Trick {
   String? get leadSuit => plays.isEmpty ? null : plays.first.card.suit;
 
   /// Determine the winning Move of a completed trick.
-  /// Highest rank of lead-suit card wins.
-  Move? get winner {
+  /// [trumpSuitInt] corresponds to 0=S, 1=H, 2=D, 3=C, 4=NT
+  Move? winner(int trumpSuitInt) {
     if (!isComplete) return null;
     final ls = leadSuit!;
+    final trumpStr = trumpSuitInt >= 0 && trumpSuitInt < 4 
+        ? ['S', 'H', 'D', 'C'][trumpSuitInt] 
+        : null;
+
     Move best = plays.first;
+    bool bestIsTrump = (trumpStr != null && best.card.suit == trumpStr);
+
     for (final p in plays.skip(1)) {
-      if (p.card.suit == ls && p.card.rank > best.card.rank) {
+      final isTrump = (trumpStr != null && p.card.suit == trumpStr);
+      
+      if (isTrump && !bestIsTrump) {
+        // First trump played beats any non-trump
         best = p;
+        bestIsTrump = true;
+      } else if (isTrump && bestIsTrump) {
+        // Higher trump beats lower trump
+        if (p.card.rank > best.card.rank) {
+          best = p;
+        }
+      } else if (!bestIsTrump && p.card.suit == ls) {
+        // If no trumps are in play, highest lead suit wins
+        if (p.card.rank > best.card.rank) {
+          best = p;
+        }
       }
     }
     return best;

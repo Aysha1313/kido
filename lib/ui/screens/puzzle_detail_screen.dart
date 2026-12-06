@@ -257,7 +257,7 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
               child: TrickAreaWidget(
                 trick: state.currentTrick,
                 winnerPlayer: state.currentTrick.isComplete
-                    ? state.currentTrick.winner?.player
+                    ? state.currentTrick.winner(state.trumpSuit)?.player
                     : null,
               ),
             ),
@@ -344,9 +344,9 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
   // ── Game Over Overlay (full-screen, matches screenshots) ──────────────────
 
   Widget _buildGameOverOverlay(GameState state) {
-    // EXACT match required: winning MORE than target = EW blundered = also wrong
-    // "if 2 tricks win but we got three wins it has to be wrong in both"
-    final nsWon = state.nsTricks == _puzzle.targetTricks;
+    // NS wins if they reach or exceed the target.
+    // EW may blunder and give NS extra tricks — that's still a NS win.
+    final nsWon = state.nsTricks >= _puzzle.targetTricks;
 
     // Smart Play: analyse only after DDS is done.
     // If still analysing → show "Analysing..." state.
@@ -354,11 +354,12 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
     final bool analysisComplete = smartPlay != null;
 
     // Background colour:
-    //   Green  = NS won AND Smart Play confirmed
-    //   Red    = NS won but NOT smart play, or NS lost
-    final bgColor = (nsWon && analysisComplete && smartPlay == true)
-        ? const Color(0xFF2E7D32)   // dark green
-        : const Color(0xFFC62828);  // dark red
+    //   Green  = NS hit their target tricks
+    //   Red    = NS failed to reach the target
+    // Smart Play is a bonus displayed separately — it does NOT gate the colour.
+    final bgColor = nsWon
+        ? const Color(0xFF2E7D32)   // dark green — target met
+        : const Color(0xFFC62828);  // dark red   — target missed
 
     return Positioned.fill(
       child: AnimatedContainer(
@@ -440,11 +441,11 @@ class _PuzzleDetailScreenState extends State<PuzzleDetailScreen>
                         height: 120,
                         color: Colors.white24,
                       ),
-                      // E-W Smart Play
+                      // Smart Play badge (independent of nsWon)
                       Expanded(
                         child: _ResultColumn(
-                          label: 'Smart Play\n(All 4 Sides)',
-                          achieved: analysisComplete ? (nsWon && smartPlay == true) : null,
+                          label: 'Smart Play\n(NS Only)',
+                          achieved: analysisComplete ? (smartPlay == true) : null,
                           analysisComplete: analysisComplete,
                         ),
                       ),

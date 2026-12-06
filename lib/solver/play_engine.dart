@@ -128,6 +128,7 @@ class PlayEngine {
       southHand: List<CardModel>.from(puzzle.southHand),
       westHand: List<CardModel>.from(puzzle.westHand),
       leader: puzzle.leader,
+      trumpSuit: puzzle.trumpSuit,
     );
     _initialState = _state;
     _stateBeforeTrick = _state;
@@ -296,6 +297,7 @@ class PlayEngine {
 
       if (trickIdx == 0) {
         _initialOptimalNS = optBefore;
+        print('[SmartPlay] Initial DDS optimal NS: $optBefore (target: ${puzzle.targetTricks}, trump: ${puzzle.trumpSuit})');
       }
 
       // For each card played, check if it was individually optimal using DDS.
@@ -306,6 +308,7 @@ class PlayEngine {
           record.stateBefore,
           record.move.card,
         );
+        print('[SmartPlay] Trick $trickIdx ${record.move.player}:${record.move.card} => optimal=$isOptimal');
         moveOptimal.add(isOptimal);
       }
 
@@ -370,6 +373,7 @@ class PlayEngine {
       solver.init();
       port.send(solver.solveCount(state));
     } catch (e) {
+      print('[PlayEngine._countEntry] ERROR: $e');
       port.send(Exception(e.toString()));
     }
   }
@@ -518,7 +522,8 @@ class PlayEngine {
         }
       }
     } catch (e) {
-      // If solver fails, conservatively mark as not optimal to avoid false Smart Play.
+      // If solver fails, log the error and conservatively mark as not optimal.
+      print('[PlayEngine._moveOptEntry] ERROR: $e');
       port.send(false);
     }
   }
@@ -560,13 +565,36 @@ class PlayEngine {
     final isNS = nsPlayers.contains(player);
     final leadSuit = trick.leadSuit!;
 
-    // Find current trick-winner and their card.
+    // Resolve the trump suit string (null = No Trump).
+    final trumpSuit = state.trumpSuit;
+    final trumpStr = (trumpSuit >= 0 && trumpSuit < 4)
+        ? ['S', 'H', 'D', 'C'][trumpSuit]
+        : null;
+
+    // ── Trump-aware current-winner detection (mirrors Trick.winner()) ────────
     CardModel currentBest = plays.first.card;
     String currentBestPlayer = plays.first.player;
+    bool bestIsTrump = (trumpStr != null && currentBest.suit == trumpStr);
+
     for (final p in plays.skip(1)) {
-      if (p.card.suit == leadSuit && p.card.rank > currentBest.rank) {
+      final isTrump = (trumpStr != null && p.card.suit == trumpStr);
+      if (isTrump && !bestIsTrump) {
+        // First trump beats any non-trump
         currentBest = p.card;
         currentBestPlayer = p.player;
+        bestIsTrump = true;
+      } else if (isTrump && bestIsTrump) {
+        // Higher trump beats lower trump
+        if (p.card.rank > currentBest.rank) {
+          currentBest = p.card;
+          currentBestPlayer = p.player;
+        }
+      } else if (!bestIsTrump && p.card.suit == leadSuit) {
+        // No trump played yet — highest lead-suit card wins
+        if (p.card.rank > currentBest.rank) {
+          currentBest = p.card;
+          currentBestPlayer = p.player;
+        }
       }
     }
 
@@ -575,9 +603,13 @@ class PlayEngine {
         isNS ? ewPlayers.contains(currentBestPlayer) : nsPlayers.contains(currentBestPlayer);
     if (!opponentWinning) return false;
 
-    // Does the played card WIN the trick? (e.g., A♥ beats K♥ → NOT wasteful)
-    final isWinningPlay =
-        played.suit == leadSuit && played.rank > currentBest.rank;
+    // ── Does the played card WIN the trick? (not wasteful if so) ────────────
+    final playedIsTrump = (trumpStr != null && played.suit == trumpStr);
+    final isWinningPlay = playedIsTrump
+        // Ruffing: trump beats a non-trump current best, or is a higher trump
+        ? (!bestIsTrump || played.rank > currentBest.rank)
+        // Following suit: beats current best in lead suit (no trump yet)
+        : (!bestIsTrump && played.suit == leadSuit && played.rank > currentBest.rank);
     if (isWinningPlay) return false;
 
     // Could the player have played a lower legal card that is NOT DDS-equivalent?

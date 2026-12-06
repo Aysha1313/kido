@@ -234,8 +234,8 @@ class DdsBridge {
 
   /// Fill a [Deal] struct from our [GameState].
   void _fillDeal(Deal deal, GameState state) {
-    // Trump suit (NT = 4 for no trump)
-    deal.trump = 4; // No trump for now; extend later for trump support
+    // Trump suit (0=Spades, 1=Hearts, 2=Diamonds, 3=Clubs, 4=NoTrump)
+    deal.trump = state.trumpSuit;
 
     // Leader of current trick
     deal.first = playerToDds(state.leader);
